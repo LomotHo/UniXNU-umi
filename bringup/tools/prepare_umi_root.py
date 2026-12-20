@@ -70,22 +70,41 @@ def compact_raw_cache(path,expected):
     path.unlink()
     print(f"Compacted verified raw cache: {packed.name}",flush=True)
 
+def collect_identifiers(node,out):
+    identifier=node.get("DeviceIdentifier")
+    if identifier:
+        out.append(identifier)
+    for key in ("Partitions","APFSVolumes","APFSPhysicalStores"):
+        for child in node.get(key,[]) or []:
+            collect_identifiers(child,out)
+
+
 def write_volume_info(out,name,device):
     """Record the attached read-only volume identity the owner-policy step needs."""
     listing=plistlib.loads(subprocess.check_output(["diskutil","list","-plist",device]))
-    volumes=[]
+    identifiers=[]
     for entry in listing.get("AllDisksAndPartitions",[]):
-        if entry.get("DeviceIdentifier")!=device.replace("/dev/",""):
+        collect_identifiers(entry,identifiers)
+    if not identifiers:
+        identifiers=[device.replace("/dev/","")]
+    volumes=[]
+    seen=set()
+    for identifier in identifiers:
+        if identifier in seen:
             continue
-        for part in list(entry.get("Partitions",[]))+list(entry.get("APFSVolumes",[])):
-            identifier=part.get("DeviceIdentifier")
-            if not identifier:
-                continue
+        seen.add(identifier)
+        try:
             info=plistlib.loads(subprocess.check_output(["diskutil","info","-plist",f"/dev/{identifier}"]))
-            volumes.append({key:info.get(key) for key in
-                            ("DeviceNode","FilesystemType","VolumeName","VolumeUUID","Writable")})
+        except subprocess.CalledProcessError:
+            continue
+        volumes.append({key:info.get(key) for key in
+                        ("DeviceNode","FilesystemType","VolumeName","VolumeUUID","Writable","Content")})
     (out/f"{name}-volume-info.json").write_text(json.dumps(volumes,indent=2)+"\n")
-    print(f"{name}: recorded {len(volumes)} volume entries",flush=True)
+    apfs=[v for v in volumes if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
+    print(f"{name}: recorded {len(volumes)} volume entries; apfs={len(apfs)}",flush=True)
+    if len(apfs)!=1:
+        raise SystemExit(f"{name}: expected exactly one APFS volume with a UUID, found {len(apfs)}: {volumes}")
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
