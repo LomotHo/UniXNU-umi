@@ -246,7 +246,7 @@ def main():
                        "--kernel", pre_status["kernel"], "--prelinked", donor,
                        f'--slide={spec["slide"]}', "--output", inventory,
                        "--early-security-init", spec["early_security_init"]]
-            for component in spec["roots"]:
+            for component in spec["roots"] + ["com.apple.driver.ApplePMGR"]:
                 command += ["--root", component]
             subprocess.run(command, check=True)
             print(f"provider inventory kernel: {inventory} (+{inventory.with_suffix('.json').name})", flush=True)
