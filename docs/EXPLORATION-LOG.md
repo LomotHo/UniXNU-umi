@@ -7,6 +7,15 @@
 
 ## 1. 结论（当前最重要的）
 
+**（2026-12-21 更新）root 已经挂载成功，只卡在 root vnode 认证 `rootvp not authenticated after mounting`。**
+
+native UFS 驱动在真机跑通：host ready、7 条命令全成功、userdata 范围与预期 226 GiB 一致、
+读到 `SHNG`/`ROOT` 魔数、找到 2 个 root 窗口、发布块并**挂载 APFS root**。
+panic 文本由 `panic_format_str`（slide=0）映射回 prelinked 内核读出。
+卡点需要 owner-root 绑定（`--owner-root trust`），其前置产物仓库里没有 → 见 §12 / §13。
+
+下面是 2026-12-20 的旧结论（rootless payload 阶段），保留作历史。
+
 **XNU 内核本身是好的。它停在「根卷查找」之后，因为在等一个不存在的 root 设备。**
 
 我们所有诊断 payload 都是 rootless（`native_ufs=false`），所以内核必然卡在这里——这不是 bug。
@@ -121,6 +130,11 @@ OS: 21 APFS magic hits (1 rejected by fs_index; kept fs_index [0]);
 | CI `50624415533` | boot-progress 诊断 | 构建被 pin 脚本拒绝（见 §3） |
 | CI `50624421008` | native UFS，volume identity v8 | OS 窗口扫到 2 个 UUID → 失败 |
 | CI `50635153686` | native UFS，volume identity v9（权威 UUID） | 进行中 |
+| CI `50637675133` | console guard 修复后的 native UFS | 存储 ABI 合格；phone 内核链接失败（NativeUfs 符号） |
+| CI `50641719788` | NativeUfs 链接修复后 | 存储 ABI / 卷身份 / RSA 全过；prelink 超出 124 MiB 卷预算 |
+| 本地 Mac native UFS 链 | root policy 输入 + 最小 APFS root + native-ufs boot args | boot.img 131,407,872 B（sha `908e7213…`） |
+| 真机 boot（未写 userdata） | `fastboot boot` | `root_step=3`、`windows=0`（预期） |
+| 真机 boot（写入 SHNGROOT 后） | 同上 | `magic=SHNG/ROOT`、`windows=2`、**root 挂载**、panic 于认证 |
 
 ## 8. 已知限制 / 坑
 
@@ -134,9 +148,13 @@ OS: 21 APFS magic hits (1 rejected by fs_index; kept fs_index [0]);
 
 ## 9. 下一步
 
-1. native UFS 构建通过 → 引导带 root 的镜像，看 root 是否挂载。
-2. SystemOS 窗口若同样扫到多个卷，按卷名（或分区）定选择规则。
-3. root 挂上后再推进 Data seed / 持久 Data，以及显示（legacy display）与触摸（ST FTS）。
+1. **owner-root 绑定**（`--owner-root trust`）：越过 `rootvp not authenticated`。
+   需要 `qemu-native-ufs-trace.macho` + `out/umi-qemu/{25,26,29}`，仓库里只有消费者、没有生产者，
+   release 也没有 → 作为独立子项目。
+2. **M3c 触摸**：需要 `UMI_FTS_QUALIFICATION` 报告 + `touch-hid-reference.macho`，同一类前置。
+3. **CI**：prelinked 内核 121.2 MiB 超过 124 MiB 卷上限（上限来自 boot 分区 128 MiB）；
+   本地同配置 119.1 MiB 刚好过，2.08 MiB 差异未解释（donor sha256 与 pin 一致）。
+4. root 挂上并通过认证后，再推进 Data seed / 持久 Data、legacy display 与触摸。
 
 ---
 
@@ -166,4 +184,103 @@ OS: 21 APFS magic hits (1 rejected by fs_index; kept fs_index [0]);
   原版补丁只定义不调用（死代码），所以早期构建没事；接上调用后，
   **early-trace 关闭的构建**（native UFS 的 QEMU storage-ABI 鉴定那一趟 `--profile qemu`）
   链接失败：`Undefined symbols ... "_umi_trace_console_address"`。
-  修法：改成弱引用 `__attribute__((weak))`（未定义时解析为 0，函数本来就 `if (!addr) return;`）。
+  修法：用 `UMI_EARLY_TRACE` 把整个镜像编译掉（`#if UMI_EARLY_TRACE` + include
+  `../arm64/umi_early_trace_config.h`）。**弱引用方案无效**——内核静态链接不接受未定义 weak 符号，
+  而且同一 TU 里另一处强声明会盖掉弱属性（见 §12）。
+
+---
+
+## 12. 里程碑：真机上 root 已挂载（2026-12-21）
+
+### 链路状态（全部在 Mi 10 真机验证）
+UEFI → DarwinBoot → prelinked XNU（early-trace + nofb，日志走 ramoops）
+→ native UFS 驱动 → 读 SHNGROOT 头 → 2 个 root 窗口 → 发布块 → **APFS root 挂载成功**
+→ panic 于 root vnode 认证。
+
+### 取证方法
+- 构建用 `UMI_CONSOLE_PATCH=nofb` + `--early-trace`：`nofb` 去掉面板自绘，early-trace 打开
+  ramoops 镜像，panic 的 kprintf 文本落在 `/sys/fs/pstore/console-ramoops-0`。
+- 卡住后临时 `fastboot boot tools/twrp-3.7.1_12-0-umi.img`（不刷写）读 pstore。
+- `umi_native_ufs_checkpoint()` 用 `umi_early_trace(0xe0+i, r[i], …)`，所以 `UMI XNU e0..ff`
+  就是驱动的 32 项状态快照，可直接解码。
+- `zzzzzzzzzz-umi-exec-trace.patch` 的 `umi_exec_trace_record(5, …)` 是 **panic**：
+  `values[0]=1, [1]=phase, [2]=panic_format_str, [3]=panic_caller, [8]=帧数, [9..]=返回地址`。
+  把 `panic_format_str` 的虚拟地址按 slide=0 映射回 prelinked 内核即可读出 panic 文本。
+
+### 解码结果（写入 userdata 之后）
+| checkpoint | root_step | host.ready | cmd_n | userdata 范围 | magic0 / magic1 | windows |
+|---|---|---|---|---|---|---|
+| #0 | 1 进入 | 0 | 0 | — | — | 0 |
+| #1 | 2 host 起来 | 1 | 4 | — | — | 0 |
+| #2 | 3 layout 找到 | 1 | 7 | `0x2c0000..0x3b51ffa` | `0x474e4853` / `0x544f4f52` = `SHNG` / `ROOT` | **2** |
+
+userdata 范围 59,318,266 块 × 4 KiB ≈ 226 GiB，与 `userdata-root.json` 的 `userdata_bytes` 一致。
+
+### panic
+```
+rootvp not authenticated after mounting @%s:%d
+```
+`bsd_init.c` 里 `FSIOC_KERNEL_ROOTAUTH` 失败。这是**上游预期内的检查点**：
+`offline-owner-root-binding-audit.patch` 会在「挂载只读 + verified-block provider 授权该设备」时
+改判 `owner_authorized`，但需要 `XNU_OWNER_ROOT_AUDIT` + `XNU_OWNER_ROOT_TRUST`；
+`--owner-root` 默认 `off`，补丁此前没进构建。
+
+### 阻塞点（独立子项目）
+`--owner-root trust` 会跑 `build_umi_storage_providers.py` 产 `libNativeAES.a` / `libNativeVirtioBlock.a`，
+它要求 `out/umi-xnu/umi/kernel/qemu-native-ufs-trace.macho`（+ `.json` plan，`original_sha256`
+必须是 donor kernelcache 的 sha）和 `--snapshot out/umi-qemu/29-aes-live-metadata/gdb-stop.json`。
+**这些 QEMU 鉴定产物在仓库里只有消费者、没有生产者**（`check_umi_native_ufs_qemu.py` 只校验
+`out/umi-qemu/25-native-ufs-policy`、`26-native-ufs-screen`），release 里也没有。
+
+### 本轮修掉的构建回归
+1. `UmiNativeUfsTrace.inc` 用 `#if UMI_UFS_PHONE` 守 early-trace 符号 → baseline phone 构建链接失败。
+   改成 `#if UMI_UFS_PHONE && UMI_UFS_TRACE`，`UMI_UFS_TRACE` 由生成器读 `umi_early_trace_config.h`。
+   **第 11 节记的 weak 引用方案无效**——内核静态链接不接受未定义 weak 符号。
+2. `boot_progress_poll` 声明成 weak 仍报未定义 → 生成器在记录的内核编译命令没有
+   `XNU_BOOT_PROGRESS=1` 时把声明和调用一起删掉（符合上游 `check-boot-progress-code.py` 的契约）。
+3. `audit_unqualified` 把 FAT 卷预算写死 64 MiB / 256 MiB，而合格路径按 native UFS 取 124 / 320 MiB
+   → 非合格路径同样按 native UFS 取值，并补上同样的预算校验。
+4. `build_umi_xnu.py` 的 bootstrap 预跑 override 列表漏了 `XNU_NATIVE_AES` /
+   `XNU_NATIVE_VIRTIO_BLOCK` → owner-root 路径在预跑阶段撞上 NativeAES 的 crypto closure 门槛。
+
+### 设备当前状态
+`userdata`（`/dev/block/sda34`，242,967,621,632 B）前 9,382,658,048 B 已写入 SHNGROOT 镜像
+（9 块 × 1 GiB，每块设备侧 sha256 校验；回读 5 个采样点一致）。
+**Android 用户数据已被覆盖**，要回 Android 需重刷/格式化 userdata。
+
+### 仍未解释
+CI 的 prelinked 内核 127,074,304 B，本地同配置 124,895,232 B，差 2.08 MiB；donor 组件 sha256
+与 CI pin 完全一致。怀疑是 CI 干净工作区 vs 本地增量树，未验证。CI 因此卡在
+`kernel leaves less than 4 MiB in the selected FAT volume`（124 MiB 上限来自 boot 分区 128 MiB）。
+
+---
+
+## 13. 剩余阻塞项的准确状态（2026-12-21）
+
+### evidence 不是这台机器的
+| | 现用 `local-inputs/evidence` | 本机 |
+|---|---|---|
+| serial | `29e759e0` | `d1fddae4` |
+| `androidboot.hwversion` | `2.9.0` | `2.9.1` |
+
+能从 TWRP 重取的：`boot`（`/dev/block/sde50`，134,217,728 B）、`dtbo`（`sde47`）、`cmdline`
+（`/proc/cmdline` 里 bootloader 传的参数齐全）。
+**取不到的**：本机 `running.dtb` —— 它要在跑着 stock 内核的机器上从 `/sys/firmware/fdt` 抓，
+而 TWRP 里的是 TWRP 自己的 DT；写 userdata 之后 stock Android 已起不来。
+要拿本机的 `running.dtb` 只能先恢复 Android（重刷/格式化 userdata），那会毁掉已写入的
+SHNGROOT 镜像（重写约 10 分钟）。当前 evidence 构建可用（UEFI → XNU → root 挂载全通），
+所以**暂不动**。
+
+### M3c 触摸是同一类阻塞
+`build_umi_touch.py` 要求：
+- `UMI_FTS_QUALIFICATION`：host-test 报告 JSON（`passed` / `qemu_test_performed: false` /
+  `irq_log_deferral_checked` / `inputs` 的 sha256）
+- `out/umi-xnu/umi/kernel/touch-hid-reference.macho` + plan（`original_sha256` = donor kernelcache
+  的 sha，且 `com.apple.iokit.IOHIDFamily` 的可执行 sha 被钉死）
+
+fork 里 touch 包本身齐全（`package/touch/`、`bringup/tests/umi_fts_*.cpp`），缺的同样是
+「参考内核 + 鉴定报告」这类前置产物，仓库无生产者。
+
+### 结论
+主链路已到「真机 root 挂载成功」。owner-root 绑定与触摸两条都被同一类前置卡住——
+需要上游产出的鉴定产物。按机主决定，owner-root 的 QEMU 鉴定链作为独立子项目另起。
