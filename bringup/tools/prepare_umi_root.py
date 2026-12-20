@@ -105,45 +105,62 @@ UUID_OFFSETS = (232, 224, 240, 216, 248, 208, 256)
 _CALIBRATED = {"delta": None}
 
 
-def apfs_superblock_offsets(device, chunk=64 << 20):
-    """Every APFS volume superblock offset on the attached raw device."""
+def apfs_superblocks(device, chunk=64 << 20, overlap=8192):
+    """Every APFS volume superblock on the attached raw device.
+
+    The volume superblock starts with a 32-byte obj_phys_t, so its 'APSB'
+    magic sits at block offset 32 and the block start is the hit minus 32.
+    Blocks are sliced from aligned device reads; no unaligned device read.
+    """
     path = device.replace("/dev/disk", "/dev/rdisk")
-    hits = []
+    blocks = []
     with open(path, "rb") as stream:
         base = 0
+        tail = b""
         while True:
             data = stream.read(chunk)
-            if len(data) < 4096:
+            if not data:
                 break
-            for index in range(0, len(data) - 4096, 4096):
-                if data[index:index + 4] == b"APSB":
-                    hits.append(base + index)
+            buffer = tail + data
+            buffer_base = base - len(tail)
+            position = 0
+            while True:
+                hit = buffer.find(b"APSB", position)
+                if hit < 0:
+                    break
+                start = hit - 32
+                if start >= 0 and start + 512 <= len(buffer):
+                    blocks.append((buffer_base + start, buffer[start:start + 512]))
+                position = hit + 1
+            tail = buffer[-overlap:]
             base += len(data)
-    return path, hits
+    return path, blocks
 
 
 def apfs_uuids(device):
     """Map each candidate UUID field offset to the UUIDs found there."""
-    path, hits = apfs_superblock_offsets(device)
+    path, blocks = apfs_superblocks(device)
     found = {}
-    with open(path, "rb") as stream:
-        for offset in hits:
-            stream.seek(offset)
-            block = stream.read(4096)
-            for delta in UUID_OFFSETS:
-                raw = block[delta:delta + 16]
-                if len(raw) != 16 or not any(raw):
-                    continue
-                try:
-                    value = uuid.UUID(bytes=raw)
-                except ValueError:
-                    continue
-                found.setdefault(delta, set()).add(value)
-    return hits, found
+    indexes = []
+    for offset, block in blocks:
+        index = struct.unpack_from("<I", block, 36)[0]
+        if index > 100:
+            continue
+        indexes.append(index)
+        for delta in UUID_OFFSETS:
+            raw = block[delta:delta + 16]
+            if len(raw) != 16 or not any(raw):
+                continue
+            try:
+                value = uuid.UUID(bytes=raw)
+            except ValueError:
+                continue
+            found.setdefault(delta, set()).add(value)
+    return [offset for offset, _ in blocks], found, indexes
 
 
 def apfs_volume_uuid(device):
-    hits, found = apfs_uuids(device)
+    hits, found, indexes = apfs_uuids(device)
     delta = _CALIBRATED["delta"]
     if delta is None:
         for candidate, values in sorted(found.items()):
@@ -154,7 +171,7 @@ def apfs_volume_uuid(device):
     if delta is None and found:
         delta = sorted(found)[0]
     values = sorted(found.get(delta, []), key=str)
-    return values, delta, hits, {k: len(v) for k, v in sorted(found.items())}
+    return values, delta, hits, {k: len(v) for k, v in sorted(found.items())}, indexes
 
 
 def plist(command):
@@ -206,9 +223,10 @@ def write_volume_info(out,name,device):
         unique.append(volume)
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     if not apfs:
-        values,delta,hits,counts=apfs_volume_uuid(device)
-        print(f"{name}: {len(hits)} APFS superblocks; uuid offsets {counts}; "
-              f"calibrated delta {delta}; uuids {[str(v) for v in values]}",flush=True)
+        values,delta,hits,counts,indexes=apfs_volume_uuid(device)
+        print(f"{name}: {len(hits)} APFS superblocks (fs_index {sorted(set(indexes))[:6]}); "
+              f"uuid offsets {counts}; calibrated delta {delta}; "
+              f"uuids {[str(v) for v in values]}",flush=True)
         if len(values)==1:
             unique.append({"DeviceNode":device,"FilesystemType":"apfs","VolumeName":None,
                            "VolumeUUID":str(values[0]).upper(),"Writable":False,
