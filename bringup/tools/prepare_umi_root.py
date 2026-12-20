@@ -171,20 +171,27 @@ def apfs_uuids(device):
             _CALIBRATED["layout"] = (obj, delta)
     values = set()
     indexes = set()
+    rejected = 0
     if (obj, delta) != (None, None):
         for _, window in windows:
             index = MAGIC_INDEX - obj + 36
             if 0 <= index and index + 4 <= len(window):
-                indexes.add(struct.unpack_from("<I", window, index)[0])
+                fs_index = struct.unpack_from("<I", window, index)[0]
+            else:
+                fs_index = 1 << 31
+            if fs_index > 100:
+                rejected += 1
+                continue
+            indexes.add(fs_index)
             value = uuid_at(window, obj, delta)
             if value is not None:
                 values.add(value)
-    return [offset for offset, _ in windows], values, indexes, (obj, delta)
+    return [offset for offset, _ in windows], values, indexes, (obj, delta), rejected
 
 
 def apfs_volume_uuid(device):
-    hits, values, indexes, layout = apfs_uuids(device)
-    return sorted(values, key=str), layout, hits, indexes
+    hits, values, indexes, layout, rejected = apfs_uuids(device)
+    return sorted(values, key=str), layout, hits, indexes, rejected
 
 
 def plist(command):
@@ -236,8 +243,9 @@ def write_volume_info(out,name,device):
         unique.append(volume)
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     if not apfs:
-        values,layout,hits,indexes=apfs_volume_uuid(device)
-        print(f"{name}: {len(hits)} APFS magic hits (fs_index {sorted(indexes)[:6]}); "
+        values,layout,hits,indexes,rejected=apfs_volume_uuid(device)
+        print(f"{name}: {len(hits)} APFS magic hits ({rejected} rejected by fs_index; "
+              f"kept fs_index {sorted(indexes)[:6]}); "
               f"calibrated layout obj={layout[0]} delta={layout[1]}; "
               f"uuids {[str(v) for v in values]}",flush=True)
         if len(values)==1:
