@@ -100,28 +100,61 @@ def attach_with_volumes(dmg):
     return attach(dmg)
 
 
-def apfs_volume_uuid(device,limit=256<<20):
-    """Read the APFS volume UUID straight from the container superblock."""
-    path=device.replace("/dev/disk","/dev/rdisk")
-    with open(path,"rb") as stream:
-        data=stream.read(limit)
-    hits=[off for off in range(0,max(0,len(data)-4096),4096) if data[off:off+4]==b"APSB"]
-    known=uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2")
-    for off in hits:
-        for delta in (232,224,240,216,248,208,256):
-            try:
-                candidate=uuid.UUID(bytes=data[off+delta:off+delta+16])
-            except ValueError:
-                continue
-            if candidate==known:
-                return candidate,delta,hits
-    if hits:
-        for delta in (232,224,240,216,248,208,256):
-            try:
-                return uuid.UUID(bytes=data[hits[0]+delta:hits[0]+delta+16]),delta,hits
-            except ValueError:
-                continue
-    return None,None,hits
+KNOWN_OS_UUID = uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2")
+UUID_OFFSETS = (232, 224, 240, 216, 248, 208, 256)
+_CALIBRATED = {"delta": None}
+
+
+def apfs_superblock_offsets(device, chunk=64 << 20):
+    """Every APFS volume superblock offset on the attached raw device."""
+    path = device.replace("/dev/disk", "/dev/rdisk")
+    hits = []
+    with open(path, "rb") as stream:
+        base = 0
+        while True:
+            data = stream.read(chunk)
+            if len(data) < 4096:
+                break
+            for index in range(0, len(data) - 4096, 4096):
+                if data[index:index + 4] == b"APSB":
+                    hits.append(base + index)
+            base += len(data)
+    return path, hits
+
+
+def apfs_uuids(device):
+    """Map each candidate UUID field offset to the UUIDs found there."""
+    path, hits = apfs_superblock_offsets(device)
+    found = {}
+    with open(path, "rb") as stream:
+        for offset in hits:
+            stream.seek(offset)
+            block = stream.read(4096)
+            for delta in UUID_OFFSETS:
+                raw = block[delta:delta + 16]
+                if len(raw) != 16 or not any(raw):
+                    continue
+                try:
+                    value = uuid.UUID(bytes=raw)
+                except ValueError:
+                    continue
+                found.setdefault(delta, set()).add(value)
+    return hits, found
+
+
+def apfs_volume_uuid(device):
+    hits, found = apfs_uuids(device)
+    delta = _CALIBRATED["delta"]
+    if delta is None:
+        for candidate, values in sorted(found.items()):
+            if KNOWN_OS_UUID in values:
+                delta = candidate
+                _CALIBRATED["delta"] = delta
+                break
+    if delta is None and found:
+        delta = sorted(found)[0]
+    values = sorted(found.get(delta, []), key=str)
+    return values, delta, hits, {k: len(v) for k, v in sorted(found.items())}
 
 
 def plist(command):
@@ -173,12 +206,16 @@ def write_volume_info(out,name,device):
         unique.append(volume)
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     if not apfs:
-        volume_uuid,delta,hits=apfs_volume_uuid(device)
-        print(f"{name}: container superblocks at {hits[:4]}; uuid offset {delta}; uuid {volume_uuid}",flush=True)
-        if volume_uuid is not None:
+        values,delta,hits,counts=apfs_volume_uuid(device)
+        print(f"{name}: {len(hits)} APFS superblocks; uuid offsets {counts}; "
+              f"calibrated delta {delta}; uuids {[str(v) for v in values]}",flush=True)
+        if len(values)==1:
             unique.append({"DeviceNode":device,"FilesystemType":"apfs","VolumeName":None,
-                           "VolumeUUID":str(volume_uuid).upper(),"Writable":False,
+                           "VolumeUUID":str(values[0]).upper(),"Writable":False,
                            "Content":"Apple_APFS"})
+        elif values:
+            raise SystemExit(f"{name}: multiple APFS volume UUIDs at delta {delta}: "
+                             f"{[str(v) for v in values]}")
     (out/f"{name}-volume-info.json").write_text(json.dumps(unique,indent=2)+"\n")
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     print(f"{name}: recorded {len(unique)} volume entries; apfs={len(apfs)}",flush=True)
