@@ -101,19 +101,21 @@ def attach_with_volumes(dmg):
 
 
 KNOWN_OS_UUID = uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2")
-UUID_OFFSETS = (232, 224, 240, 216, 248, 208, 256)
-_CALIBRATED = {"delta": None}
+MAGIC_INDEX = 64
+WINDOW = 512
+OBJ_SIZES = (24, 32)
+_CALIBRATED = {"layout": (None, None)}
 
 
-def apfs_superblocks(device, chunk=64 << 20, overlap=8192):
-    """Every APFS volume superblock on the attached raw device.
+def apfs_windows(device, chunk=64 << 20, overlap=8192):
+    """Raw windows around every APFS volume-superblock magic on the device.
 
-    The volume superblock starts with a 32-byte obj_phys_t, so its 'APSB'
-    magic sits at block offset 32 and the block start is the hit minus 32.
-    Blocks are sliced from aligned device reads; no unaligned device read.
+    The volume superblock starts with obj_phys_t, whose size differs between
+    APFS revisions, so the block start is not assumed: each window keeps the
+    magic at a fixed index and the layout is calibrated later.
     """
     path = device.replace("/dev/disk", "/dev/rdisk")
-    blocks = []
+    windows = []
     with open(path, "rb") as stream:
         base = 0
         tail = b""
@@ -128,50 +130,61 @@ def apfs_superblocks(device, chunk=64 << 20, overlap=8192):
                 hit = buffer.find(b"APSB", position)
                 if hit < 0:
                     break
-                start = hit - 32
-                if start >= 0 and start + 512 <= len(buffer):
-                    blocks.append((buffer_base + start, buffer[start:start + 512]))
+                start = hit - MAGIC_INDEX
+                if start >= 0 and start + WINDOW <= len(buffer):
+                    windows.append((buffer_base + hit, buffer[start:start + WINDOW]))
                 position = hit + 1
             tail = buffer[-overlap:]
             base += len(data)
-    return path, blocks
+    return path, windows
+
+
+def uuid_at(window, obj, delta):
+    index = MAGIC_INDEX - obj + delta
+    if index < 0 or index + 16 > len(window):
+        return None
+    raw = window[index:index + 16]
+    if not any(raw):
+        return None
+    try:
+        return uuid.UUID(bytes=raw)
+    except ValueError:
+        return None
+
+
+def calibrate(windows, known):
+    """Find (obj_phys size, struct offset) that yields the known volume UUID."""
+    for obj in OBJ_SIZES:
+        for delta in range(160, 340):
+            for _, window in windows:
+                if uuid_at(window, obj, delta) == known:
+                    return obj, delta
+    return None, None
 
 
 def apfs_uuids(device):
-    """Map each candidate UUID field offset to the UUIDs found there."""
-    path, blocks = apfs_superblocks(device)
-    found = {}
-    indexes = []
-    for offset, block in blocks:
-        index = struct.unpack_from("<I", block, 36)[0]
-        if index > 100:
-            continue
-        indexes.append(index)
-        for delta in UUID_OFFSETS:
-            raw = block[delta:delta + 16]
-            if len(raw) != 16 or not any(raw):
-                continue
-            try:
-                value = uuid.UUID(bytes=raw)
-            except ValueError:
-                continue
-            found.setdefault(delta, set()).add(value)
-    return [offset for offset, _ in blocks], found, indexes
+    path, windows = apfs_windows(device)
+    obj, delta = _CALIBRATED["layout"]
+    if (obj, delta) == (None, None):
+        obj, delta = calibrate(windows, KNOWN_OS_UUID)
+        if (obj, delta) != (None, None):
+            _CALIBRATED["layout"] = (obj, delta)
+    values = set()
+    indexes = set()
+    if (obj, delta) != (None, None):
+        for _, window in windows:
+            index = MAGIC_INDEX - obj + 36
+            if 0 <= index and index + 4 <= len(window):
+                indexes.add(struct.unpack_from("<I", window, index)[0])
+            value = uuid_at(window, obj, delta)
+            if value is not None:
+                values.add(value)
+    return [offset for offset, _ in windows], values, indexes, (obj, delta)
 
 
 def apfs_volume_uuid(device):
-    hits, found, indexes = apfs_uuids(device)
-    delta = _CALIBRATED["delta"]
-    if delta is None:
-        for candidate, values in sorted(found.items()):
-            if KNOWN_OS_UUID in values:
-                delta = candidate
-                _CALIBRATED["delta"] = delta
-                break
-    if delta is None and found:
-        delta = sorted(found)[0]
-    values = sorted(found.get(delta, []), key=str)
-    return values, delta, hits, {k: len(v) for k, v in sorted(found.items())}, indexes
+    hits, values, indexes, layout = apfs_uuids(device)
+    return sorted(values, key=str), layout, hits, indexes
 
 
 def plist(command):
@@ -223,9 +236,9 @@ def write_volume_info(out,name,device):
         unique.append(volume)
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     if not apfs:
-        values,delta,hits,counts,indexes=apfs_volume_uuid(device)
-        print(f"{name}: {len(hits)} APFS superblocks (fs_index {sorted(set(indexes))[:6]}); "
-              f"uuid offsets {counts}; calibrated delta {delta}; "
+        values,layout,hits,indexes=apfs_volume_uuid(device)
+        print(f"{name}: {len(hits)} APFS magic hits (fs_index {sorted(indexes)[:6]}); "
+              f"calibrated layout obj={layout[0]} delta={layout[1]}; "
               f"uuids {[str(v) for v in values]}",flush=True)
         if len(values)==1:
             unique.append({"DeviceNode":device,"FilesystemType":"apfs","VolumeName":None,
