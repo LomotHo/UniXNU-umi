@@ -103,13 +103,16 @@ def main():
             print("root policy inputs missing; building them from the pinned IPSW", flush=True)
             subprocess.run([sys.executable, str(ROOT / "tools/umi_root_inputs.py")], check=True)
 
-    # Bring-up diagnostics: the phone early-trace profile always carries the
-    # GIC observer and the complete boot-progress implementation, so a hang
-    # after the early console output leaves on-screen checkpoints.
-    if args.early_trace and args.profile == "phone" and not args.gic_diagnostics:
-        args.gic_diagnostics = True
-    if args.gic_diagnostics and args.profile == "phone" and not args.screen_diagnostics:
-        args.screen_diagnostics = True
+    # Bring-up profile: the phone early-trace build always carries the GIC
+    # observer, and the prelinked phone build always links the guarded PMGR
+    # integration the qualified configuration requires. The pre-pass that
+    # seeds the provider inventory must stay free of both.
+    if os.environ.get("UMI_PREPASS") != "1":
+        if args.early_trace and args.profile == "phone" and not args.gic_diagnostics:
+            args.gic_diagnostics = True
+        if (args.early_trace and args.profile == "phone"
+                and args.crypto_bootstrap == "prelinked" and not args.pmgr):
+            args.pmgr = True
 
     ctx = Context(upstream_parser().parse_args([
         "build", "kernel", "-D", str(ROOT / "devices/umi"),
@@ -215,6 +218,25 @@ def main():
     prelink_input = settings["XNU_CRYPTO_BOOTSTRAP"] == "prelinked"
     prefix = ("qemu-" if args.profile == "qemu" else "") + ("prelink-" if prelink_input else "")
     status = ctx.work / (prefix + "source-build-status.json")
+    if (args.pmgr or args.screen_diagnostics) and os.environ.get("UMI_PREPASS") != "1":
+        inventory = ctx.work / "kernel/kernel.macho"
+        if not inventory.is_file():
+            print("provider inventory kernel missing; running a pre-pass build", flush=True)
+            pre = [sys.executable, str(ROOT / "tools/build_umi_xnu.py"), "--stage", "all",
+                   "--profile", args.profile, "--jobs", str(args.jobs)]
+            if args.early_trace:
+                pre.append("--early-trace")
+            if args.crypto_bootstrap:
+                pre += ["--crypto-bootstrap", args.crypto_bootstrap]
+            if args.ufs_probe:
+                pre.append("--ufs-probe")
+            if args.native_ufs:
+                pre.append("--native-ufs")
+            subprocess.run(pre, check=True, env=dict(os.environ, UMI_PREPASS="1"))
+            pre_status = json.loads(status.read_text())
+            inventory.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(pre_status["kernel"], inventory)
+            print(f"provider inventory kernel: {inventory}", flush=True)
 
     def run(name, command, overrides=None):
         if name in ("bootstrap", "kernel"):
