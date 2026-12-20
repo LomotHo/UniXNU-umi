@@ -79,9 +79,16 @@ def collect_identifiers(node,out):
             collect_identifiers(child,out)
 
 
+def plist(command):
+    try:
+        return plistlib.loads(subprocess.check_output(command))
+    except subprocess.CalledProcessError:
+        return None
+
+
 def write_volume_info(out,name,device):
     """Record the attached read-only volume identity the owner-policy step needs."""
-    listing=plistlib.loads(subprocess.check_output(["diskutil","list","-plist",device]))
+    listing=plist(["diskutil","list","-plist",device]) or {}
     identifiers=[]
     for entry in listing.get("AllDisksAndPartitions",[]):
         collect_identifiers(entry,identifiers)
@@ -93,17 +100,37 @@ def write_volume_info(out,name,device):
         if identifier in seen:
             continue
         seen.add(identifier)
-        try:
-            info=plistlib.loads(subprocess.check_output(["diskutil","info","-plist",f"/dev/{identifier}"]))
-        except subprocess.CalledProcessError:
+        info=plist(["diskutil","info","-plist",f"/dev/{identifier}"])
+        if not info:
             continue
         volumes.append({key:info.get(key) for key in
                         ("DeviceNode","FilesystemType","VolumeName","VolumeUUID","Writable","Content")})
-    (out/f"{name}-volume-info.json").write_text(json.dumps(volumes,indent=2)+"\n")
-    apfs=[v for v in volumes if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
-    print(f"{name}: recorded {len(volumes)} volume entries; apfs={len(apfs)}",flush=True)
+        # A read-only attach with -nomount does not materialise the APFS volume
+        # nodes, so ask the container itself for its volumes.
+        if info.get("Content")=="Apple_APFS" or info.get("FilesystemType")=="apfs":
+            apfs=plist(["diskutil","apfs","list","-plist",f"/dev/{identifier}"]) or {}
+            for container in apfs.get("Containers",[]):
+                for volume in container.get("Volumes",[]):
+                    uuid=volume.get("APFSVolumeUUID") or volume.get("VolumeUUID")
+                    if not uuid:
+                        continue
+                    volumes.append({"DeviceNode":"/dev/"+str(volume.get("VolumeIdentifier","")),
+                                    "FilesystemType":"apfs",
+                                    "VolumeName":volume.get("Name"),
+                                    "VolumeUUID":uuid,
+                                    "Writable":False,
+                                    "Content":"Apple_APFS"})
+    unique=[]
+    for volume in volumes:
+        if volume.get("FilesystemType")=="apfs" and volume.get("VolumeUUID"):
+            if any(other.get("VolumeUUID")==volume["VolumeUUID"] for other in unique):
+                continue
+        unique.append(volume)
+    (out/f"{name}-volume-info.json").write_text(json.dumps(unique,indent=2)+"\n")
+    apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
+    print(f"{name}: recorded {len(unique)} volume entries; apfs={len(apfs)}",flush=True)
     if len(apfs)!=1:
-        raise SystemExit(f"{name}: expected exactly one APFS volume with a UUID, found {len(apfs)}: {volumes}")
+        raise SystemExit(f"{name}: expected exactly one APFS volume with a UUID, found {len(apfs)}: {unique}")
 
 
 def main():
