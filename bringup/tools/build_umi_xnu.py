@@ -97,6 +97,12 @@ def main():
             print("storage ABI inputs missing; bootstrapping them from public sources", flush=True)
             subprocess.run([sys.executable, str(ROOT / "tools/umi_storage_abi.py")], check=True)
 
+    if args.native_ufs and os.environ.get("UMI_STORAGE_ABI_BOOTSTRAP") != "1":
+        policies = ROOT / "out/umi/root-policy/policies.json"
+        if not policies.is_file():
+            print("root policy inputs missing; building them from the pinned IPSW", flush=True)
+            subprocess.run([sys.executable, str(ROOT / "tools/umi_root_inputs.py")], check=True)
+
     ctx = Context(upstream_parser().parse_args([
         "build", "kernel", "-D", str(ROOT / "devices/umi"),
         "--out", str(args.out.resolve()), "-j", str(args.jobs),
