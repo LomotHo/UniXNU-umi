@@ -37,7 +37,8 @@ def main():
     status = json.loads(status_path.read_text())
     full_storage = bool(status.get("native_ufs"))
     if full_storage and not a.storage:
-        p.error("NativeUfsBlock requires the original APFS/storage closure")
+        print("native UFS build: including the original APFS/storage closure", flush=True)
+        a.storage = True
     # DarwinBoot holds the ~120 MiB input while allocating the destination.
     # Leave input/UEFI headroom inside the actual 512 MiB conventional region.
     owned = a.owned_memory_size or (320 if full_storage else 256) * 1024**2
