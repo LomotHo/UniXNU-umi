@@ -103,6 +103,14 @@ def main():
             print("root policy inputs missing; building them from the pinned IPSW", flush=True)
             subprocess.run([sys.executable, str(ROOT / "tools/umi_root_inputs.py")], check=True)
 
+    # Bring-up diagnostics: the phone early-trace profile always carries the
+    # GIC observer and the complete boot-progress implementation, so a hang
+    # after the early console output leaves on-screen checkpoints.
+    if args.early_trace and args.profile == "phone" and not args.gic_diagnostics:
+        args.gic_diagnostics = True
+    if args.gic_diagnostics and args.profile == "phone" and not args.screen_diagnostics:
+        args.screen_diagnostics = True
+
     ctx = Context(upstream_parser().parse_args([
         "build", "kernel", "-D", str(ROOT / "devices/umi"),
         "--out", str(args.out.resolve()), "-j", str(args.jobs),
