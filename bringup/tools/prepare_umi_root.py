@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tomllib
+import uuid
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"sources/UniXNU/scripts"))
@@ -79,6 +80,50 @@ def collect_identifiers(node,out):
             collect_identifiers(child,out)
 
 
+def attach_with_volumes(dmg):
+    """Attach read-only and let macOS start the APFS container.
+
+    The repository attach() passes -nomount, which leaves the container's
+    volume nodes uncreated, so no volume identity can be read.
+    """
+    result=subprocess.run(["hdiutil","attach","-readonly","-noverify","-noautofsck","-plist",str(dmg)],
+                          capture_output=True,text=True)
+    if result.returncode==0:
+        try:
+            entities=plistlib.loads(result.stdout).get("system-entities",[])
+        except Exception:
+            entities=[]
+        devices=[e.get("dev-entry") for e in entities if e.get("dev-entry")]
+        whole=[d for d in devices if d and d.startswith("/dev/disk") and "s" not in d.split("/dev/disk")[-1]]
+        if whole:
+            return sorted(whole,key=len)[0]
+    return attach(dmg)
+
+
+def apfs_volume_uuid(device,limit=256<<20):
+    """Read the APFS volume UUID straight from the container superblock."""
+    path=device.replace("/dev/disk","/dev/rdisk")
+    with open(path,"rb") as stream:
+        data=stream.read(limit)
+    hits=[off for off in range(0,max(0,len(data)-4096),4096) if data[off:off+4]==b"APSB"]
+    known=uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2")
+    for off in hits:
+        for delta in (232,224,240,216,248,208,256):
+            try:
+                candidate=uuid.UUID(bytes=data[off+delta:off+delta+16])
+            except ValueError:
+                continue
+            if candidate==known:
+                return candidate,delta,hits
+    if hits:
+        for delta in (232,224,240,216,248,208,256):
+            try:
+                return uuid.UUID(bytes=data[hits[0]+delta:hits[0]+delta+16]),delta,hits
+            except ValueError:
+                continue
+    return None,None,hits
+
+
 def plist(command):
     try:
         return plistlib.loads(subprocess.check_output(command))
@@ -126,6 +171,14 @@ def write_volume_info(out,name,device):
             if any(other.get("VolumeUUID")==volume["VolumeUUID"] for other in unique):
                 continue
         unique.append(volume)
+    apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
+    if not apfs:
+        volume_uuid,delta,hits=apfs_volume_uuid(device)
+        print(f"{name}: container superblocks at {hits[:4]}; uuid offset {delta}; uuid {volume_uuid}",flush=True)
+        if volume_uuid is not None:
+            unique.append({"DeviceNode":device,"FilesystemType":"apfs","VolumeName":None,
+                           "VolumeUUID":str(volume_uuid).upper(),"Writable":False,
+                           "Content":"Apple_APFS"})
     (out/f"{name}-volume-info.json").write_text(json.dumps(unique,indent=2)+"\n")
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     print(f"{name}: recorded {len(unique)} volume entries; apfs={len(apfs)}",flush=True)
@@ -206,7 +259,7 @@ def main():
             if shutil.disk_usage(out).free<raw_bytes+1024**3:
                 raise ValueError("Insufficient host space for complete raw window plus 1 GiB reserve")
             print(f"{item['name']}: attaching verified input; copying {raw_bytes} bytes at {cursor:#x}",flush=True)
-            device=None if raw_input else attach(dmg)
+            device=None if raw_input else attach_with_volumes(dmg)
             if device:
                 write_volume_info(out,item["name"],device)
             digest=hashlib.sha256()
