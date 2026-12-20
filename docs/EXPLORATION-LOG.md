@@ -249,8 +249,17 @@ rootvp not authenticated after mounting @%s:%d
 **Android 用户数据已被覆盖**，要回 Android 需重刷/格式化 userdata。
 
 ### 仍未解释
-CI 的 prelinked 内核 127,074,304 B，本地同配置 124,895,232 B，差 2.08 MiB；donor 组件 sha256
-与 CI pin 完全一致。怀疑是 CI 干净工作区 vs 本地增量树，未验证。CI 因此卡在
+CI 的 prelinked 内核 127,074,304 B，本地同配置 124,895,232 B，差 2.08 MiB。已排除：
+
+- donor 组件：4 个 sha256 与 CI 强制的 pin 逐一相同；
+- console 变体：full 补丁只有 5.8 KB（`#include "iso_font.c"` 用内核自带字体），
+  本地用默认变体的 baseline prelink 同样是 119.1 MiB；
+- early-trace：方向相反，本地开着反而更小；
+- 增量陈旧：`tree.assemble` 只重链 drivers/kits/patches、不清 `build`/`.cache`，
+  但本地 888 个对象全部在同一次构建里重建。
+
+尚未排除：prelink 的 `--root` 组件列表（取决于 source build 的 status 标志）——
+CI 的 phone prelink 命令在日志里没有完整打印（只有 qemu 那条）。CI 因此卡在
 `kernel leaves less than 4 MiB in the selected FAT volume`（124 MiB 上限来自 boot 分区 128 MiB）。
 
 ---
