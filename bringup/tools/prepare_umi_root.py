@@ -102,9 +102,15 @@ def attach_with_volumes(dmg):
 
 KNOWN_OS_UUID = uuid.UUID("04769D26-2CA0-4825-B443-E2E5F88300F2")
 MAGIC_INDEX = 64
-WINDOW = 512
+WINDOW = 1024
 OBJ_SIZES = (24, 32)
 _CALIBRATED = {"layout": (None, None)}
+
+
+KNOWN_VOLUME_UUIDS = {
+    # check_umi_owner_root_qemu.py / run_umi_qemu.py pin the qualified OS volume.
+    "OS": "04769D26-2CA0-4825-B443-E2E5F88300F2",
+}
 
 
 def apfs_windows(device, chunk=64 << 20, overlap=8192):
@@ -172,6 +178,7 @@ def apfs_uuids(device):
     values = set()
     indexes = set()
     rejected = 0
+    previews = {}
     if (obj, delta) != (None, None):
         for _, window in windows:
             index = MAGIC_INDEX - obj + 36
@@ -186,12 +193,16 @@ def apfs_uuids(device):
             value = uuid_at(window, obj, delta)
             if value is not None:
                 values.add(value)
-    return [offset for offset, _ in windows], values, indexes, (obj, delta), rejected
+                start = MAGIC_INDEX - obj + delta + 16
+                raw = window[start:start + 320]
+                text = "".join(chr(b) if 32 <= b < 127 else "." for b in raw)
+                previews[str(value)] = text
+    return [offset for offset, _ in windows], values, indexes, (obj, delta), rejected, previews
 
 
 def apfs_volume_uuid(device):
-    hits, values, indexes, layout, rejected = apfs_uuids(device)
-    return sorted(values, key=str), layout, hits, indexes, rejected
+    hits, values, indexes, layout, rejected, previews = apfs_uuids(device)
+    return sorted(values, key=str), layout, hits, indexes, rejected, previews
 
 
 def plist(command):
@@ -243,17 +254,32 @@ def write_volume_info(out,name,device):
         unique.append(volume)
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
     if not apfs:
-        values,layout,hits,indexes,rejected=apfs_volume_uuid(device)
+        values,layout,hits,indexes,rejected,previews=apfs_volume_uuid(device)
         print(f"{name}: {len(hits)} APFS magic hits ({rejected} rejected by fs_index; "
               f"kept fs_index {sorted(indexes)[:6]}); "
               f"calibrated layout obj={layout[0]} delta={layout[1]}; "
               f"uuids {[str(v) for v in values]}",flush=True)
-        if len(values)==1:
+        for value in values:
+            print(f"{name}: {value} after-uuid ascii: {previews.get(str(value), '')[:200]}",
+                  flush=True)
+        expected = KNOWN_VOLUME_UUIDS.get(name)
+        chosen = None
+        if expected:
+            for value in values:
+                if str(value).upper() == expected.upper():
+                    chosen = value
+                    break
+            if chosen is None:
+                raise SystemExit(f"{name}: recorded volume UUID {expected} not present in "
+                                 f"{[str(v) for v in values]}")
+        elif len(values) == 1:
+            chosen = values[0]
+        if chosen is not None:
             unique.append({"DeviceNode":device,"FilesystemType":"apfs","VolumeName":None,
-                           "VolumeUUID":str(values[0]).upper(),"Writable":False,
+                           "VolumeUUID":str(chosen).upper(),"Writable":False,
                            "Content":"Apple_APFS"})
         elif values:
-            raise SystemExit(f"{name}: multiple APFS volume UUIDs at delta {delta}: "
+            raise SystemExit(f"{name}: multiple APFS volume UUIDs and none recorded: "
                              f"{[str(v) for v in values]}")
     (out/f"{name}-volume-info.json").write_text(json.dumps(unique,indent=2)+"\n")
     apfs=[v for v in unique if v.get("FilesystemType")=="apfs" and v.get("VolumeUUID")]
