@@ -1,7 +1,7 @@
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -248,3 +248,46 @@ get_cons_ops_index(void)
+@@ -248,6 +248,49 @@ get_cons_ops_index(void)
   * @param poll Whether or not this call should poll instead of going to sleep
   *             waiting for an interrupt when the hardware device isn't ready
   */
@@ -48,6 +48,9 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 +	__asm__ volatile("dsb sy" ::: "memory");
 +}
 +
+ static inline void
+ _cnputc(char c, bool poll)
+ {
 @@ -260,6 +303,7 @@ _cnputc(char c, bool poll)
  		_cnputc('\r', poll);
  	}
