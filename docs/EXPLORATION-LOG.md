@@ -137,3 +137,33 @@ OS: 21 APFS magic hits (1 rejected by fs_index; kept fs_index [0]);
 1. native UFS 构建通过 → 引导带 root 的镜像，看 root 是否挂载。
 2. SystemOS 窗口若同样扫到多个卷，按卷名（或分区）定选择规则。
 3. root 挂上后再推进 Data seed / 持久 Data，以及显示（legacy display）与触摸（ST FTS）。
+
+---
+
+## 10. 设备分区布局（Data seed 的落点）
+
+来源：TWRP 取证 `evidence/20261220T091545Z/gpt-sd*.bin`。**UFS 逻辑扇区 = 4096 B**
+（所以 GPT 头在偏移 4096，不是 512）。
+
+| 盘 | 分区 | LBA | 大小 |
+|---|---|---|---|
+| sda | `super`（Android 动态分区） | 647168..2875391 | 8.50 GiB |
+| sda | **`userdata`** | 2883584..62201850 | **226.28 GiB** |
+| sda | `cache` / `cust` / `metadata` / `persist` / `recovery` | — | 0.38 / 1.00 / 0.02 / 0.06 / 0.12 GiB |
+| sde | `boot` | 65536..98303 | 0.12 GiB（128 MiB） |
+| sde | `dtbo` / `abl` / `tz` / `xbl` / `modem` / `vbmeta*` … | — | 启动链 |
+
+机器是 **256 GB** 版；`userdata` 起始字节偏移 = 2883584 × 4096 = 11,811,127,296（≈11.0 GiB）。
+
+**⚠ 破坏性提醒**：Data seed 需要落到 `userdata`（或重新分区），这会**抹掉当前 Android 的
+用户数据**。参考移植用的是"test partition layout"，并明确说他们的分区写入脚本是单机假设、
+换机必须重测。任何分区写操作前必须先得到机主明确同意。
+
+## 11. 已知构建回归（我们引入的）
+
+- `nofb` / `ramoops` 变体把 `umi_ramoops_putc()` 接上了调用，而它引用的
+  `extern unsigned long umi_trace_console_address;` 没有 `UMI_EARLY_TRACE` 保护。
+  原版补丁只定义不调用（死代码），所以早期构建没事；接上调用后，
+  **early-trace 关闭的构建**（native UFS 的 QEMU storage-ABI 鉴定那一趟 `--profile qemu`）
+  链接失败：`Undefined symbols ... "_umi_trace_console_address"`。
+  修法：改成弱引用 `__attribute__((weak))`（未定义时解析为 0，函数本来就 `if (!addr) return;`）。
