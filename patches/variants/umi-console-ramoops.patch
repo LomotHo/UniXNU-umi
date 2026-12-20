@@ -1,10 +1,12 @@
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -248,6 +248,49 @@ get_cons_ops_index(void)
+@@ -248,6 +248,52 @@ get_cons_ops_index(void)
   * @param poll Whether or not this call should poll instead of going to sleep
   *             waiting for an interrupt when the hardware device isn't ready
   */
++#include "../arm64/umi_early_trace_config.h"
++#if UMI_EARLY_TRACE
 +/*
 + * umi: mirror every character handed to the console (video or serial) into the
 + * persistent ramoops console ring at 0xb0000000, so the log survives a kernel
@@ -48,14 +50,17 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 +	__asm__ volatile("dsb sy" ::: "memory");
 +}
 +
++#endif
  static inline void
  _cnputc(char c, bool poll)
  {
-@@ -260,6 +303,7 @@ _cnputc(char c, bool poll)
+@@ -260,6 +306,9 @@ _cnputc(char c, bool poll)
  		_cnputc('\r', poll);
  	}
  
++#if UMI_EARLY_TRACE
 +	umi_ramoops_putc(c);
++#endif
  	cons_ops[idx].putc(c, poll);
  }
  
