@@ -91,6 +91,12 @@ def main():
         if not actual.get("packed") or header[32:36] != b"NXSB" or any(actual[k] != identity[k] for k in actual):
             parser.error("Data seed differs from its actual packed APFS identity")
         data_input = {**identity, "path": str(seed), "identity_sha256": hashlib.sha256(seed.with_suffix(".json").read_bytes()).hexdigest()}
+    if args.native_ufs and os.environ.get("UMI_STORAGE_ABI_BOOTSTRAP") != "1":
+        audit = ROOT / "out/umi/storage-abi/interface-audit.json"
+        if not audit.is_file():
+            print("storage ABI inputs missing; bootstrapping them from public sources", flush=True)
+            subprocess.run([sys.executable, str(ROOT / "tools/umi_storage_abi.py")], check=True)
+
     ctx = Context(upstream_parser().parse_args([
         "build", "kernel", "-D", str(ROOT / "devices/umi"),
         "--out", str(args.out.resolve()), "-j", str(args.jobs),
