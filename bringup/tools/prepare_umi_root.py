@@ -70,6 +70,23 @@ def compact_raw_cache(path,expected):
     path.unlink()
     print(f"Compacted verified raw cache: {packed.name}",flush=True)
 
+def write_volume_info(out,name,device):
+    """Record the attached read-only volume identity the owner-policy step needs."""
+    listing=plistlib.loads(subprocess.check_output(["diskutil","list","-plist",device]))
+    volumes=[]
+    for entry in listing.get("AllDisksAndPartitions",[]):
+        if entry.get("DeviceIdentifier")!=device.replace("/dev/",""):
+            continue
+        for part in list(entry.get("Partitions",[]))+list(entry.get("APFSVolumes",[])):
+            identifier=part.get("DeviceIdentifier")
+            if not identifier:
+                continue
+            info=plistlib.loads(subprocess.check_output(["diskutil","info","-plist",f"/dev/{identifier}"]))
+            volumes.append({key:info.get(key) for key in
+                            ("DeviceNode","FilesystemType","VolumeName","VolumeUUID","Writable")})
+    (out/f"{name}-volume-info.json").write_text(json.dumps(volumes,indent=2)+"\n")
+    print(f"{name}: recorded {len(volumes)} volume entries",flush=True)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--release-input-cache",action="store_true",
@@ -144,6 +161,8 @@ def main():
                 raise ValueError("Insufficient host space for complete raw window plus 1 GiB reserve")
             print(f"{item['name']}: attaching verified input; copying {raw_bytes} bytes at {cursor:#x}",flush=True)
             device=None if raw_input else attach(dmg)
+            if device:
+                write_volume_info(out,item["name"],device)
             digest=hashlib.sha256()
             try:
                 handle=gzip.open(dmg,"rb") if raw_input else open(device.replace("/dev/disk","/dev/rdisk"),"rb",buffering=0)
