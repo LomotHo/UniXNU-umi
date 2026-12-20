@@ -75,6 +75,8 @@ def main():
                   "com.apple.iokit.IOGPUFamily"]
     if status.get("fts_touch"):
         roots += ["com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver"]
+    if status.get("pmgr"):
+        roots += ["com.apple.driver.ApplePMGR"]
     for component in roots:
         command += ["--root", component]
     subprocess.run(command, check=True)
