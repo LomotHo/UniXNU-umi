@@ -91,29 +91,6 @@ def main():
         if not actual.get("packed") or header[32:36] != b"NXSB" or any(actual[k] != identity[k] for k in actual):
             parser.error("Data seed differs from its actual packed APFS identity")
         data_input = {**identity, "path": str(seed), "identity_sha256": hashlib.sha256(seed.with_suffix(".json").read_bytes()).hexdigest()}
-    if args.native_ufs and os.environ.get("UMI_STORAGE_ABI_BOOTSTRAP") != "1":
-        audit = ROOT / "out/umi/storage-abi/interface-audit.json"
-        if not audit.is_file():
-            print("storage ABI inputs missing; bootstrapping them from public sources", flush=True)
-            subprocess.run([sys.executable, str(ROOT / "tools/umi_storage_abi.py")], check=True)
-
-    if args.native_ufs and os.environ.get("UMI_STORAGE_ABI_BOOTSTRAP") != "1":
-        policies = ROOT / "out/umi/root-policy/policies.json"
-        if not policies.is_file():
-            print("root policy inputs missing; building them from the pinned IPSW", flush=True)
-            subprocess.run([sys.executable, str(ROOT / "tools/umi_root_inputs.py")], check=True)
-
-    # Bring-up profile: the phone early-trace build always carries the GIC
-    # observer, and the prelinked phone build always links the guarded PMGR
-    # integration the qualified configuration requires. The pre-pass that
-    # seeds the provider inventory must stay free of both.
-    if os.environ.get("UMI_PREPASS") != "1":
-        if args.early_trace and args.profile == "phone" and not args.gic_diagnostics:
-            args.gic_diagnostics = True
-        if (args.early_trace and args.profile == "phone"
-                and args.crypto_bootstrap == "prelinked" and not args.pmgr):
-            args.pmgr = True
-
     ctx = Context(upstream_parser().parse_args([
         "build", "kernel", "-D", str(ROOT / "devices/umi"),
         "--out", str(args.out.resolve()), "-j", str(args.jobs),
@@ -218,38 +195,6 @@ def main():
     prelink_input = settings["XNU_CRYPTO_BOOTSTRAP"] == "prelinked"
     prefix = ("qemu-" if args.profile == "qemu" else "") + ("prelink-" if prelink_input else "")
     status = ctx.work / (prefix + "source-build-status.json")
-    if (args.pmgr or args.screen_diagnostics) and os.environ.get("UMI_PREPASS") != "1":
-        inventory = ctx.work / "kernel/kernel.macho"
-        if not inventory.is_file():
-            print("provider inventory kernel missing; running a pre-pass build", flush=True)
-            pre = [sys.executable, str(ROOT / "tools/build_umi_xnu.py"), "--stage", "all",
-                   "--profile", args.profile, "--jobs", str(args.jobs)]
-            if args.early_trace:
-                pre.append("--early-trace")
-            if args.crypto_bootstrap:
-                pre += ["--crypto-bootstrap", args.crypto_bootstrap]
-            if args.ufs_probe:
-                pre.append("--ufs-probe")
-            if args.native_ufs:
-                pre.append("--native-ufs")
-            subprocess.run(pre, check=True, env=dict(os.environ, UMI_PREPASS="1"))
-            pre_status = json.loads(status.read_text())
-            import tomllib
-            sys.path.insert(0, str(ROOT / "tools"))
-            import umi_storage_abi
-            umi_storage_abi.donor()
-            board = tomllib.loads((ROOT / "devices/umi/board.toml").read_text())
-            spec = board["kernel"]["prelink"]
-            donor = ROOT / "out/umi-xnu/ipsw/21H461/kernelcache.decompressed"
-            inventory.parent.mkdir(parents=True, exist_ok=True)
-            command = [sys.executable, str(ROOT / "sources/UniXNU" / spec["tool"]),
-                       "--kernel", pre_status["kernel"], "--prelinked", donor,
-                       f'--slide={spec["slide"]}', "--output", inventory,
-                       "--early-security-init", spec["early_security_init"]]
-            for component in spec["roots"] + ["com.apple.driver.ApplePMGR"]:
-                command += ["--root", component]
-            subprocess.run(command, check=True)
-            print(f"provider inventory kernel: {inventory} (+{inventory.with_suffix('.json').name})", flush=True)
 
     def run(name, command, overrides=None):
         if name in ("bootstrap", "kernel"):
@@ -315,21 +260,6 @@ def main():
             print("\n".join((logdir / (name + ".log")).read_text(errors="replace").splitlines()[-25:]))
             raise SystemExit(result.returncode)
 
-    console_mode = os.environ.get("UMI_CONSOLE_PATCH")
-    if not console_mode:
-        selector = ctx.device / "patches/variants/SELECT"
-        console_mode = selector.read_text().strip() if selector.is_file() else "full"
-    if console_mode != "full":
-        original = ctx.device / "patches/umi-xnu/zzzzzzzzzzzzzzzz-umi-console-output.patch"
-        original.unlink(missing_ok=True)
-        if console_mode != "none":
-            variant = ctx.device / f"patches/variants/umi-console-{console_mode}.patch"
-            if not variant.is_file():
-                raise SystemExit(f"unknown console patch variant: {console_mode}")
-            shutil.copyfile(variant, ctx.device /
-                            f"patches/umi-xnu/zzzzzzzzzzzzzzzzz-umi-console-{console_mode}.patch")
-        print(f"console patch variant: {console_mode}", flush=True)
-
     build = ["bash", "scripts/build-xnu-4k-baseline.sh"]
     if args.stage in ("all", "bootstrap"):
         # This pass supplies compile records and symbol tables for the real providers.
@@ -341,7 +271,13 @@ def main():
             "XNU_ARMCPU", "XNU_NATIVE_ARCH_TIMER", "XNU_BOOT_PROGRESS",
             "UMI_UFS_PROBE", "UMI_PMGR",
             "XNU_NATIVE_UFS", "XNU_VERIFIED_ROOT_PROBE", "XNU_OWNER_ROOT_AUDIT",
-            "XNU_OWNER_ROOT_TRUST", "XNU_TRUST_CACHE_RUNTIME")})
+            "XNU_OWNER_ROOT_TRUST", "XNU_TRUST_CACHE_RUNTIME",
+            # Owner-root links provider archives, which this pass never does;
+            # leaving them on trips the NativeAES crypto-closure gate.
+            "XNU_NATIVE_AES", "XNU_NATIVE_VIRTIO_BLOCK", "XNU_NATIVE_RAM_BLOCK",
+            "XNU_OWNER_DATA_MOUNT", "XNU_SOURCE_MOCKFS", "XNU_NATIVE_CS_HASH_CACHE",
+            "XNU_OWNER_CACHE_MOUNT", "XNU_OWNER_CACHE_STARTUP",
+            "XNU_OWNER_BOOT_MANIFEST", "XNU_OWNER_UNION_SYSTEMOS")})
     if args.stage in ("all", "libraries"):
         run("corecrypto-plain", ["python3", "scripts/build-corecrypto-14.py"])
         run("corecrypto-namespace", ["python3", "scripts/build-corecrypto-14.py", "--namespace"])
