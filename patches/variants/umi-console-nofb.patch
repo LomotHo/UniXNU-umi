@@ -13,7 +13,7 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 + * kprintf() output reaches the hardware through _cnputc(), not through the
 + * buffered console_write_char() path, so the mirror has to live here.
 + */
-+extern unsigned long umi_trace_console_address;
++extern unsigned long umi_trace_console_address __attribute__((weak));
 +
 +static void
 +umi_ramoops_putc(char c)
