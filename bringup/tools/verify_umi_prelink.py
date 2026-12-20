@@ -636,9 +636,16 @@ def audit_unqualified(path):
     loaded = [s for s in segments if s["size"] and s["name"] != "__PAGEZERO"]
     base = min(s["va"] for s in loaded)
     span = max(s["va"] + s["size"] for s in loaded) - base
-    if span > 256 << 20:
-        raise ValueError("Prelinked kernel exceeds the planned 256 MiB window")
     status = provenance.get("source_build", {})
+    # Native UFS carries the verified-block provider and the root policy
+    # manifest, so it needs the same larger budget the qualified audit uses.
+    owned = (320 if status.get("native_ufs") else 256) << 20
+    fat = (124 if status.get("native_ufs") else 64) << 20
+    copies = status.get("root_policy_build", {}).get("manifest_bytes", 0)
+    if span > owned:
+        raise ValueError("Prelinked kernel exceeds the planned window")
+    if span + copies + 32 * 1024**2 > owned or len(data) + 4 * 1024**2 > fat:
+        raise ValueError("prelink exceeds phone memory or payload budget")
     print("UMI: unqualified prelink audit (no QEMU receipts in this tree)", file=sys.stderr)
     return {
         "status": "host_verified_unqualified",
@@ -668,6 +675,6 @@ def audit_unqualified(path):
         "lock_failure_trace": bool(status.get("lock_failure_trace")),
         "systemos": bool(status.get("systemos")),
         "native_pan": bool(status.get("native_pan")),
-        "owned_memory_bytes": 256 << 20, "fat_volume_bytes": 64 << 20,
+        "owned_memory_bytes": owned, "fat_volume_bytes": fat,
         "hardware_tested": False,
     }
