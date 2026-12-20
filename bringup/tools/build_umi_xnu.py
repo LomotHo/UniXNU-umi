@@ -317,6 +317,21 @@ def main():
             print("\n".join((logdir / (name + ".log")).read_text(errors="replace").splitlines()[-25:]))
             raise SystemExit(result.returncode)
 
+    console_mode = os.environ.get("UMI_CONSOLE_PATCH")
+    if not console_mode:
+        selector = ctx.device / "patches/variants/SELECT"
+        console_mode = selector.read_text().strip() if selector.is_file() else "full"
+    if console_mode != "full":
+        original = ctx.device / "patches/umi-xnu/zzzzzzzzzzzzzzzz-umi-console-output.patch"
+        original.unlink(missing_ok=True)
+        if console_mode != "none":
+            variant = ctx.device / f"patches/variants/umi-console-{console_mode}.patch"
+            if not variant.is_file():
+                raise SystemExit(f"unknown console patch variant: {console_mode}")
+            shutil.copyfile(variant, ctx.device /
+                            f"patches/umi-xnu/zzzzzzzzzzzzzzzzz-umi-console-{console_mode}.patch")
+        print(f"console patch variant: {console_mode}", flush=True)
+
     build = ["bash", "scripts/build-xnu-4k-baseline.sh"]
     if args.stage in ("all", "bootstrap"):
         # This pass supplies compile records and symbol tables for the real providers.
