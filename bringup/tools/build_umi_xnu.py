@@ -113,6 +113,8 @@ def main():
         if (args.early_trace and args.profile == "phone"
                 and args.crypto_bootstrap == "prelinked" and not args.pmgr):
             args.pmgr = True
+        if args.gic_diagnostics and args.profile == "phone" and not args.screen_diagnostics:
+            args.screen_diagnostics = True
 
     ctx = Context(upstream_parser().parse_args([
         "build", "kernel", "-D", str(ROOT / "devices/umi"),
