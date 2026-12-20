@@ -113,7 +113,17 @@ bool NativeUfs::start(IOService *provider)
         assert store.count(declaration)==1
         store=store.replace(declaration,"")
     (OUT/"UmiUfsStore.inc").write_text(store)
-    generated.write_text(header+helpers+match+transport+layout+'#include "UmiUfsStore.inc"\n'+block+start+root)
+    text=header+helpers+match+transport+layout+'#include "UmiUfsStore.inc"\n'+block+start+root
+    rec=TREE/"build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
+    record=json.loads(rec.read_text().strip().rstrip(","))
+    # The kernel link rejects undefined weak symbols, so the passive boot-progress
+    # observer has to disappear entirely when boot progress is not compiled in.
+    if not any(a.endswith("XNU_BOOT_PROGRESS=1") for a in record["arguments"]):
+        for line in ("void boot_progress_poll (void) __attribute__((weak));\n",
+                     "      if (boot_progress_poll) boot_progress_poll ();\n"):
+            assert line in text, line
+            text=text.replace(line,"")
+    generated.write_text(text)
     for p in (UP/"drivers/NativeUfs").glob("*.h"): shutil.copyfile(p,OUT/p.name)
     commands=(OUT/"RootCommands.h").read_text()
     old_signature="uint32_t blocks, const void *src)\n"
@@ -135,13 +145,16 @@ bool NativeUfs::start(IOService *provider)
                       TREE/"build/xnu/ios-obj/EXPORT_HDRS",
                       TREE/"build/xnu/ios-obj/EXPORT_HDRS/IOKit"):
         if candidate.is_dir(): storage_includes+=["-I",str(candidate)]
+    config=TREE/".cache/xnu-work/osfmk/arm64/umi_early_trace_config.h"
+    early_trace=int("#define UMI_EARLY_TRACE 1" in config.read_text()) if config.is_file() else 0
     compile_from(record,generated,OUT/"NativeUfs.o",[
         *storage_includes,
         "-I",str(ROOT/"out/umi/storage-abi/include"),
         "-I",str(TREE/".cache/xnu-work/osfmk"),
         "-I",str(UP/"kits/VerifiedRoot/include"),
         "-DNATIVE_VERIFIED_BLOCK=1","-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1",
-        "-DUMI_UFS_PHONE="+str(int(args.profile=="phone"))])
+        "-DUMI_UFS_PHONE="+str(int(args.profile=="phone")),
+        "-DUMI_UFS_TRACE="+str(early_trace)])
     # The upstream relocation audit checks every slot of the compiled subclass.
     binding=(UP/"scripts/build-native-virtio-bindings.py").read_text()
     binding=binding.replace("ROOT = Path(__file__).resolve().parents[1]",f"ROOT = Path({str(UP)!r})")
