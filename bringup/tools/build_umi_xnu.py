@@ -234,9 +234,22 @@ def main():
                 pre.append("--native-ufs")
             subprocess.run(pre, check=True, env=dict(os.environ, UMI_PREPASS="1"))
             pre_status = json.loads(status.read_text())
+            import tomllib
+            sys.path.insert(0, str(ROOT / "tools"))
+            import umi_storage_abi
+            umi_storage_abi.donor()
+            board = tomllib.loads((ROOT / "devices/umi/board.toml").read_text())
+            spec = board["kernel"]["prelink"]
+            donor = ROOT / "out/umi-xnu/ipsw/21H461/kernelcache.decompressed"
             inventory.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(pre_status["kernel"], inventory)
-            print(f"provider inventory kernel: {inventory}", flush=True)
+            command = [sys.executable, str(ROOT / "sources/UniXNU" / spec["tool"]),
+                       "--kernel", pre_status["kernel"], "--prelinked", donor,
+                       f'--slide={spec["slide"]}', "--output", inventory,
+                       "--early-security-init", spec["early_security_init"]]
+            for component in spec["roots"]:
+                command += ["--root", component]
+            subprocess.run(command, check=True)
+            print(f"provider inventory kernel: {inventory} (+{inventory.with_suffix('.json').name})", flush=True)
 
     def run(name, command, overrides=None):
         if name in ("bootstrap", "kernel"):
