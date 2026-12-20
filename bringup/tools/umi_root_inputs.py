@@ -51,34 +51,6 @@ def window_copy(disk, window, target):
             left -= len(data)
 
 
-def volume_info():
-    disk = json.loads((MEDIA / "userdata-root.json").read_text())
-    for window in disk["windows"]:
-        target = MEDIA / f'{window["name"]}-volume-info.json'
-        if target.is_file():
-            print(f'{window["name"]}: volume identity already present')
-            continue
-        raw = MEDIA / f'{window["name"]}-window.raw'
-        window_copy(disk, window, raw)
-        try:
-            attached = plistlib.loads(subprocess.check_output(
-                ["hdiutil", "attach", "-readonly", "-nobrowse", "-plist", str(raw)]))
-            volumes = []
-            for entity in attached.get("system-entities", []):
-                device = entity.get("dev-entry")
-                if not device:
-                    continue
-                info = plistlib.loads(subprocess.check_output(["diskutil", "info", "-plist", device]))
-                volumes.append({key: info.get(key) for key in (
-                    "DeviceNode", "FilesystemType", "VolumeName", "VolumeUUID", "Writable")})
-            target.write_text(json.dumps(volumes, indent=2) + "\n")
-            print(f'{window["name"]}: {len(volumes)} volume entries; '
-                  f'apfs={sum(1 for v in volumes if v.get("FilesystemType") == "apfs")}')
-        finally:
-            subprocess.run(["hdiutil", "detach", str(raw)], capture_output=True)
-            raw.unlink(missing_ok=True)
-
-
 def policies():
     if POLICIES.is_file():
         print("owner policies already built")
@@ -89,8 +61,12 @@ def policies():
 
 
 def main():
+    disk = json.loads((MEDIA / "userdata-root.json").read_text())
+    for window in disk["windows"]:
+        identity = MEDIA / f'{window["name"]}-volume-info.json'
+        if not identity.is_file():
+            raise SystemExit(f"missing volume identity: {identity}")
     root_image()
-    volume_info()
     policies()
     if not POLICIES.is_file():
         raise SystemExit("owner policies were not produced")
